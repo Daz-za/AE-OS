@@ -16,5 +16,5 @@ pub mod verify;
 pub use verify::verify_receipt;
 pub use verify::{
     judge_pending, verify_action_record, verify_action_record_detail, verify_consistency_doc,
-    verify_log, Checkpoint, LogFiles, Pending, SignatureState, VerifyReport,
+    verify_log, verify_log_kept, Checkpoint, LogFiles, Pending, SignatureState, VerifyReport,
 };
