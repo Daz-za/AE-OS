@@ -36,8 +36,8 @@ from . import (__version__, audit, demo, fulldemo, hooks, mcp_proxy, mds, report
                status, ui, workspace)
 from .canon import cid_parse, cid_str
 from .keys import is_small_order
-from .log import (ISSUER_SIGNED, ActionLog, make_record, now_ms, to_view, verify_action_record,
-                  verify_action_record_detail, verify_consistency_doc)
+from .log import (ISSUER_SIGNED, ActionLog, load_kept, make_record, now_ms, to_view,
+                  verify_action_record, verify_action_record_detail, verify_consistency_doc)
 from .recorder import Recorder
 from .status import MEANING
 
@@ -134,6 +134,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p = sub.add_parser("verify", help="recompute and check an entire log")
     p.add_argument("log")
+    p.add_argument("--kept-checkpoint", action="append", default=[], metavar="FILE",
+                   help="a checkpoint you kept from outside the trail: a checkpoint, action record, "
+                   "consistency proof, witness state file or checkpoints.jsonl from an earlier "
+                   "audit; the trail must reach and match it (repeatable)")
 
     p = sub.add_parser("show", help="print records as readable JSON")
     p.add_argument("log")
@@ -194,6 +198,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--authority-key", help="the authorization service's public key (hex) "
                    "you trust")
     p.add_argument("--principals", help="principals.json with the people's keys you trust")
+    p.add_argument("--kept-checkpoint", action="append", default=[], metavar="FILE",
+                   help="a checkpoint you kept from outside the trail: a checkpoint, action record, "
+                   "consistency proof, witness state file or checkpoints.jsonl from an earlier "
+                   "audit; the trail must reach and match it (repeatable)")
     p.add_argument("--demo", action="store_true", help="accept a passkey made for http://localhost "
                    "(for trying AE-OS out; reported as a note)")
     p.add_argument("--authenticators", help="the authenticator trust file you trust, which "
@@ -299,11 +307,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             return fulldemo.run(Path(a.folder or "aeos-full-demo"))
         return demo.run(Path(a.folder or "aeos-demo"))
     if a.cmd == "audit":
+        try:
+            kept = [cp for f in a.kept_checkpoint for cp in load_kept(Path(f))]
+        except (OSError, KeyError, ValueError, TypeError) as e:
+            print(f"aeos audit: {e}", file=sys.stderr)
+            return 2
         findings, problems = audit.run(Path(a.folder), bundle=a.bundle,
                                        public_key=a.public_key, witnesses=a.witnesses,
                                        authority_key=a.authority_key, principals=a.principals,
                                        demo=a.demo, authenticators=a.authenticators,
-                                       accept_folder_authenticators=a.accept_folder_authenticators)
+                                       accept_folder_authenticators=a.accept_folder_authenticators,
+                                       kept=kept)
         for f in findings:
             print(f"  - {f}")
         return _report(problems, "the evidence holds together", "audit")
@@ -493,7 +507,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         _write(log.consistency(old, new), a.out)
         return 0
     if a.cmd == "verify":
-        rep = log.verify()
+        try:
+            kept = [cp for f in a.kept_checkpoint for cp in load_kept(Path(f))]
+        except (OSError, KeyError, ValueError, TypeError) as e:
+            print(f"aeos verify: {e}", file=sys.stderr)
+            return 2
+        rep = log.verify(kept)
         unsigned = rep.records - rep.issuer_signed
         note = (f", {unsigned} of them log-signed only (no issuer signature)"
                 if unsigned and rep.issuer_signed != rep.records else "")

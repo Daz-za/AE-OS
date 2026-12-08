@@ -58,6 +58,12 @@ class Witness:
     def last_size(self, log_id: str) -> int:
         return int(self.state.get(log_id, {}).get("size", 0))
 
+    def latest(self, log_id: str) -> Optional[Checkpoint]:
+        """The last checkpoint this witness cosigned for the log. An auditor checks the
+        trail against it, so a trail cut back to an older checkpoint is caught."""
+        held = self.state.get(log_id, {}).get("checkpoint")
+        return Checkpoint.from_json(held) if held else None
+
     def cosign(self, cp: Checkpoint, log_public_key: bytes, proof: Sequence[bytes],
                time: Optional[int] = None) -> Dict[str, Any]:
         """Check the checkpoint and cosign it, or raise WitnessRefused."""
@@ -78,7 +84,8 @@ class Witness:
                     "split view).")
         time = now_ms() if time is None else time
         sig = self._key.sign(cosignature_message(cp, time))
-        self.state[cp.log_id] = {"size": cp.size, "root": cp.root.hex()}
+        self.state[cp.log_id] = {"size": cp.size, "root": cp.root.hex(),
+                                 "checkpoint": cp.to_json()}
         if self.state_path:
             Path(self.state_path).write_text(json.dumps(self.state, indent=2) + "\n")
         return {"witness": self.name, "key_id": keys.key_id(self.public_key),

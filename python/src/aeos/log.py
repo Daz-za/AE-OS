@@ -288,6 +288,62 @@ def verify_consistency_doc(doc: Dict[str, Any], public_key: bytes) -> List[str]:
     return problems
 
 
+def kept_problems(kept: Sequence["Checkpoint"], leaves: Sequence[bytes], log_id: str,
+                  public_key: bytes) -> List[str]:
+    """Check a trail's records against checkpoints the verifier kept from outside it.
+
+    A trail cut back to an older genuine checkpoint still checks out on its own: every
+    record, checkpoint and cosignature left in it is genuine. Only a later checkpoint kept
+    elsewhere (from a witness, an earlier audit or an action record someone holds) shows
+    that records are missing: the trail must hold at least that many records, and its
+    first records must give that checkpoint's root (spec section 4.3).
+    """
+    problems = []
+    for cp in kept:
+        label = f"kept checkpoint size {cp.size}"
+        if cp.log_id != log_id:
+            problems.append(f"{label}: belongs to a different log")
+            continue
+        if not cp.verify(public_key):
+            problems.append(f"{label}: signature does not verify")
+            continue
+        if cp.size > len(leaves):
+            problems.append(f"{label}: the trail holds only {len(leaves)} records (records "
+                            "were removed from the end)")
+        elif merkle.root(leaves[:cp.size]) != cp.root:
+            problems.append(f"{label}: root does not match the records (records were "
+                            "changed, removed or reordered)")
+    return problems
+
+
+def load_kept(path: Path) -> List["Checkpoint"]:
+    """Read checkpoints a verifier kept: a checkpoint, an action record or consistency proof
+    (their checkpoints), a witness's state file (the checkpoints it last cosigned), or a JSON
+    lines file of any of these, such as checkpoints.jsonl kept from an earlier audit."""
+    text = Path(path).read_text()
+    try:
+        docs = [json.loads(text)]
+    except ValueError:
+        docs = [json.loads(line) for line in text.splitlines() if line.strip()]
+    out: List[Checkpoint] = []
+    for d in docs:
+        if not isinstance(d, dict):
+            raise ValueError(f"{path}: not a checkpoint")
+        if "sig" in d and "root" in d:
+            out.append(Checkpoint.from_json(d))
+        elif isinstance(d.get("checkpoint"), dict):
+            out.append(Checkpoint.from_json(d["checkpoint"]))
+        elif isinstance(d.get("old"), dict) and isinstance(d.get("new"), dict):
+            out += [Checkpoint.from_json(d["old"]), Checkpoint.from_json(d["new"])]
+        else:
+            held = [v["checkpoint"] for v in d.values()
+                    if isinstance(v, dict) and isinstance(v.get("checkpoint"), dict)]
+            if not held:
+                raise ValueError(f"{path}: holds no checkpoint")
+            out += [Checkpoint.from_json(c) for c in held]
+    return out
+
+
 def _lines(data: bytes) -> List[bytes]:
     """records.jsonl lines, each with its newline, and a last one without if it is unended."""
     parts = data.split(b"\n")
@@ -993,9 +1049,11 @@ class ActionLog:
 
     # ---- full verification ------------------------------------------------------------
 
-    def verify(self) -> VerifyReport:
+    def verify(self, kept: Sequence[Checkpoint] = ()) -> VerifyReport:
         """Recompute everything from the files: record bytes, CIDs, causal links,
-        readable views, and every checkpoint's signature and root."""
+        readable views, and every checkpoint's signature and root. `kept` are checkpoints
+        the verifier holds from outside the trail; the trail must reach and match each of
+        them, which catches records cut from its end (see `kept_problems`)."""
         rep = VerifyReport()
         leaves: List[bytes] = []
         seen: Dict[bytes, int] = {}
@@ -1092,6 +1150,7 @@ class ActionLog:
             if prev is not None and cp.size < prev.size:
                 rep.problems.append(f"{label}: smaller than the checkpoint before it")
             prev = cp
+        rep.problems += kept_problems(kept, leaves, self.log_id, self.public_key)
         return rep
 
 

@@ -43,11 +43,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import attestation, books, delegation, identity, passkeys, policy, witness
 from .canon import cid_str
-from .log import ActionLog
+from .log import ActionLog, Checkpoint
 
 
 def _load_svids(folder: Path) -> Dict[str, List[Any]]:
@@ -63,13 +63,15 @@ def _load_svids(folder: Path) -> Dict[str, List[Any]]:
 def run(folder: Path, *, bundle: Optional[Path] = None, public_key: Optional[str] = None,
         witnesses: Optional[Path] = None, authority_key: Optional[str] = None,
         principals: Optional[Path] = None, demo: bool = False,
-        authenticators: Optional[Path] = None, accept_folder_authenticators: bool = False
-        ) -> Tuple[List[str], List[str]]:
+        authenticators: Optional[Path] = None, accept_folder_authenticators: bool = False,
+        kept: Sequence[Checkpoint] = ()) -> Tuple[List[str], List[str]]:
     """Return (findings, problems). No problems means the evidence holds together. `demo`
     accepts a passkey made for http://localhost, with a note. `authenticators` is the
     authenticator trust file that decides which passkeys are hardware security keys; the one
     in the folder is read in its place only when `accept_folder_authenticators` says so, and
-    the findings then say that a hardware key rests on the writer's word."""
+    the findings then say that a hardware key rests on the writer's word. `kept` are
+    checkpoints the auditor holds from outside the folder, such as each witness's latest;
+    the log must reach and match them, so records cut from its end are caught."""
     folder = Path(folder)
     manifest = json.loads((folder / "evidence.json").read_text())
     findings: List[str] = []
@@ -78,11 +80,14 @@ def run(folder: Path, *, bundle: Optional[Path] = None, public_key: Optional[str
     log = ActionLog.open(folder / manifest["log"], read_only=True)
     if public_key and public_key.lower() != log.public_key.hex():
         problems.append("the log's public key differs from the one you trust")
-    rep = log.verify()
+    rep = log.verify(kept)
     problems += [f"log: {p}" for p in rep.problems]
     findings.append(f"The log's {rep.records} records were recomputed and its "
                     f"{rep.checkpoints} checkpoint signatures verified"
                     + ("" if rep.ok else ", with problems"))
+    if kept and rep.ok:
+        findings.append(f"The log reaches and matches the checkpoints you kept, up to size "
+                        f"{max(c.size for c in kept)}, so no records were cut from its end")
 
     records = log.readable()
     roots = identity.load_chain((Path(bundle) if bundle else folder / manifest["bundle"])

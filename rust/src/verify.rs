@@ -363,6 +363,14 @@ fn lines(s: &str) -> impl Iterator<Item = &str> {
 /// `public_key` is the key the verifier trusts. If log.json names a different key, that
 /// is reported, and checkpoints are checked against the trusted key.
 pub fn verify_log(files: &LogFiles, public_key: &[u8]) -> VerifyReport {
+    verify_log_kept(files, public_key, &[])
+}
+
+/// `verify_log`, and also check the trail against checkpoints the verifier kept from outside
+/// it (spec section 4.3). A trail cut back to an older genuine checkpoint checks out on its
+/// own; only a later checkpoint kept elsewhere shows that records are missing, because the
+/// trail must hold at least that many records and its first records must give that root.
+pub fn verify_log_kept(files: &LogFiles, public_key: &[u8], kept: &[Checkpoint]) -> VerifyReport {
     let mut rep = VerifyReport::default();
     match serde_json::from_str::<Json>(files.log_json) {
         Ok(meta) => {
@@ -561,6 +569,25 @@ pub fn verify_log(files: &LogFiles, public_key: &[u8]) -> VerifyReport {
             }
         }
         prev = Some(cp.size);
+    }
+    for cp in kept {
+        let label = format!("kept checkpoint size {}", cp.size);
+        if cp.log_id != rep.log_id {
+            rep.problems
+                .push(format!("{label}: belongs to a different log"));
+        } else if !cp.verify(public_key) {
+            rep.problems
+                .push(format!("{label}: signature does not verify"));
+        } else if cp.size > leaves.len() as u64 {
+            rep.problems.push(format!(
+                "{label}: the trail holds only {} records (records were removed from the end)",
+                leaves.len()
+            ));
+        } else if merkle::root(&leaves[..cp.size as usize]).as_slice() != cp.root.as_slice() {
+            rep.problems.push(format!(
+                "{label}: root does not match the records (records were changed, removed or reordered)"
+            ));
+        }
     }
     rep
 }

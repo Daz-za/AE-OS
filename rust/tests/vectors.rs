@@ -10,7 +10,7 @@ use aeos_verify::merkle::{self, Hash};
 use aeos_verify::verify::key_id;
 use aeos_verify::{
     judge_pending, verify_action_record, verify_action_record_detail, verify_consistency_doc,
-    verify_log, LogFiles, Pending,
+    verify_log, verify_log_kept, Checkpoint, LogFiles, Pending,
 };
 use serde_json::Value as Json;
 use std::sync::OnceLock;
@@ -281,7 +281,16 @@ fn logs_match_reference_report() {
     let key = bytes(&logs["public_key"]);
     for c in logs["cases"].as_array().unwrap() {
         let name = s(&c["name"]);
-        let rep = verify_log(
+        let kept: Vec<Checkpoint> = c
+            .get("kept")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .map(|d| Checkpoint::from_json(d).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rep = verify_log_kept(
             &LogFiles {
                 log_json: s(&logs["log_json"]),
                 records: s(&c["records"]),
@@ -289,6 +298,7 @@ fn logs_match_reference_report() {
                 pending: None,
             },
             &key,
+            &kept,
         );
         assert_eq!(rep.problems, problems(&c["expect"]["problems"]), "{name}");
         assert_eq!(

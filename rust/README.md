@@ -21,10 +21,13 @@ Requires Rust 1.88 or later.
 aeos-verify action-record record.json --public-key <hex>   # one action record is verified (old name: receipt)
 aeos-verify consistency proof.json --public-key <hex>      # the audit trail only grew since a kept checkpoint
 aeos-verify log ./ap-log --public-key <hex>                # recompute and check a whole audit trail
+aeos-verify log ./ap-log --public-key <hex> --kept-checkpoint witness-state.json   # and check nothing was cut from the end
 aeos-verify digest invoice-args.json                       # SHA-256 to compare with args_sha256
 ```
 
 `--public-key` takes the log's Ed25519 public key as hex, a file holding the hex, or a `log.json` file. Take the key from a source you trust, such as the organization's published key or your own record of it, rather than from the files under review. When checking a whole log, a `log.json` that names a different key is reported as a problem.
+
+A log cut back to an older checkpoint still checks out on its own, because every record and checkpoint left in it is genuine. `--kept-checkpoint` takes a checkpoint you hold from outside the log (a witness's state file, an action record or consistency proof you received, or `checkpoints.jsonl` from your last check); the log must reach and match it. Repeat it to give several.
 
 The exit status is 0 when the evidence is valid, 1 when it is invalid, and 2 for a usage or input error, so the tool fits into scripts and CI jobs.
 

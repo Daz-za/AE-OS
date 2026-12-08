@@ -476,16 +476,20 @@ def run(folder: Path, out: Callable[[str], None] = print) -> int:
     for sha, raw in gateway.tokens.items():
         (tokens_dir / f"{sha}.biscuit").write_bytes(raw)
     (folder / "evidence.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    findings, problems = audit.run(folder)
+    kept_from = private / "witness-external-auditor.json"
+    findings, problems = audit.run(folder, kept=[witnesses[0].latest(log.log_id)])
     say("The auditor checks all of the evidence",
         "The auditor runs one command over the evidence folder. Here it uses the trust "
         "bundle and keys stored in the folder; a real auditor passes their own copies with "
-        "--bundle, --public-key, --witnesses, --authority-key and --principals. key-hierarchy.json lists every key "
+        "--bundle, --public-key, --witnesses, --authority-key and --principals. The auditor "
+        "also passes the external auditor witness's latest checkpoint with --kept-checkpoint, "
+        "so a log cut back to an older checkpoint would fail. key-hierarchy.json lists every key "
         "and certificate involved: who holds it, what it signs, and what issued it. " + " ".join(f + "." for f in findings)
         + (" Result: VALID" if not problems else " Result: INVALID: " + "; ".join(problems)))
 
     out(f"\nThe evidence is in {folder}; the private keys are in {private}. Try:")
-    out(f"  aeos audit {folder}        check all of the evidence")
+    out(f"  aeos audit {folder} --kept-checkpoint {kept_from}")
+    out("                               check all of the evidence")
     out(f"  aeos decisions {folder}    what was refused or sent to a person, and why")
     out(f"  aeos books {folder}        the journal and the trial balance")
     out(f"  aeos agents {folder}       who acted, and what each did")

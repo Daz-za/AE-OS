@@ -2,7 +2,8 @@
 
 use aeos_verify::canon::{hex, json_digest, unhex};
 use aeos_verify::{
-    verify_action_record_detail, verify_consistency_doc, verify_log, LogFiles, SignatureState,
+    verify_action_record_detail, verify_consistency_doc, verify_log_kept, Checkpoint, LogFiles,
+    SignatureState,
 };
 use serde_json::Value as Json;
 use std::path::Path;
@@ -14,11 +15,16 @@ aeos-verify: verify AE-OS action records offline
 Usage:
   aeos-verify action-record FILE --public-key KEY  verify one action record (old name: receipt)
   aeos-verify consistency FILE --public-key KEY    check that an audit trail only grew
-  aeos-verify log DIR --public-key KEY             recompute and check a whole audit trail
+  aeos-verify log DIR --public-key KEY [--kept-checkpoint FILE]...
+                                                   recompute and check a whole audit trail
   aeos-verify digest FILE                          SHA-256 of a JSON file's canonical form
 
 KEY is the audit trail's Ed25519 public key as hex, a file holding the hex, or a log.json file.
 Take the key from a source you trust, not from the evidence under review.
+
+--kept-checkpoint FILE is a checkpoint you kept from outside the trail: a checkpoint, action
+record, consistency proof, witness state file or checkpoints.jsonl from an earlier audit. The
+trail must reach and match it, which catches records cut from its end. Repeatable.
 
 Exit status: 0 valid, 1 invalid, 2 usage or input error.";
 
@@ -54,6 +60,48 @@ fn public_key(value: &str) -> Result<Vec<u8>, String> {
     Ok(key)
 }
 
+/// The checkpoints a kept file holds (the same file kinds `aeos verify --kept-checkpoint` reads).
+fn kept_checkpoints(path: &str) -> Result<Vec<Checkpoint>, String> {
+    let text = read(path)?;
+    let docs: Vec<Json> = match serde_json::from_str::<Json>(&text) {
+        Ok(d) => vec![d],
+        Err(_) => text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).map_err(|e| format!("{path} is not JSON: {e}")))
+            .collect::<Result<_, _>>()?,
+    };
+    let parse = |d: &Json| Checkpoint::from_json(d).map_err(|e| format!("{path}: {e}"));
+    let mut out = Vec::new();
+    for d in &docs {
+        let Some(map) = d.as_object() else {
+            return Err(format!("{path}: not a checkpoint"));
+        };
+        if map.contains_key("sig") && map.contains_key("root") {
+            out.push(parse(d)?);
+        } else if map.get("checkpoint").is_some_and(Json::is_object) {
+            out.push(parse(&d["checkpoint"])?);
+        } else if map.get("old").is_some_and(Json::is_object)
+            && map.get("new").is_some_and(Json::is_object)
+        {
+            out.push(parse(&d["old"])?);
+            out.push(parse(&d["new"])?);
+        } else {
+            let held: Vec<&Json> = map
+                .values()
+                .filter_map(|v| v.get("checkpoint").filter(|c| c.is_object()))
+                .collect();
+            if held.is_empty() {
+                return Err(format!("{path}: holds no checkpoint"));
+            }
+            for c in held {
+                out.push(parse(c)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn report(problems: &[String], ok_message: String) -> ExitCode {
     if problems.is_empty() {
         println!("VALID: {ok_message}");
@@ -69,6 +117,7 @@ fn report(problems: &[String], ok_message: String) -> ExitCode {
 fn run(args: &[String]) -> Result<ExitCode, String> {
     let mut positional = Vec::new();
     let mut key = None;
+    let mut kept = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -83,6 +132,12 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             "--public-key" => key = Some(it.next().ok_or("--public-key needs a value")?.clone()),
             s if s.starts_with("--public-key=") => {
                 key = Some(s["--public-key=".len()..].to_string())
+            }
+            "--kept-checkpoint" => {
+                kept.push(it.next().ok_or("--kept-checkpoint needs a value")?.clone())
+            }
+            s if s.starts_with("--kept-checkpoint=") => {
+                kept.push(s["--kept-checkpoint=".len()..].to_string())
             }
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s => positional.push(s.to_string()),
@@ -137,7 +192,11 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 file("checkpoints.jsonl")?,
             );
             let pending = std::fs::read_to_string(dir.join(".pending")).ok();
-            let rep = verify_log(
+            let mut kept_cps = Vec::new();
+            for f in &kept {
+                kept_cps.extend(kept_checkpoints(f)?);
+            }
+            let rep = verify_log_kept(
                 &LogFiles {
                     log_json: &log_json,
                     records: &records,
@@ -145,6 +204,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     pending: pending.as_deref(),
                 },
                 &key,
+                &kept_cps,
             );
             let unsigned = rep.records - rep.issuer_signed.min(rep.records);
             let note = if unsigned > 0 && rep.issuer_signed != rep.records {

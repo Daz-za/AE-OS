@@ -154,10 +154,13 @@ aeos consistency ./ap-log --old 40 -o proof.json   # log grew from size 40 witho
 aeos verify-consistency proof.json --public-key <hex>
 
 aeos verify ./ap-log                         # recompute and check everything
+aeos verify ./ap-log --kept-checkpoint witness-state.json   # and check nothing was cut from the end
 aeos show ./ap-log                           # readable records
 ```
 
 The auditor should get the public key from a source they trust, not from the files under review.
+
+A trail cut back to an older checkpoint still checks out on its own, because every record and checkpoint left in it is genuine. To catch that, give `--kept-checkpoint` a checkpoint you hold from outside the trail: a witness's state file (it holds the last checkpoint that witness cosigned), an action record or proof you received, or `checkpoints.jsonl` from your last audit. The trail must reach and match it. `aeos audit` takes the same option.
 
 Auditors who prefer not to install anything can verify action records and growth proofs in a web browser at [ae-os.org/verify](https://ae-os.org/verify). The page runs [`verify.js`](src/aeos/ui/verify.js), the same checker that `aeos ui` uses; the files stay on the auditor's device. Its tests (`node --test src/aeos/ui/verify.test.mjs`) run the shared test vectors.
 

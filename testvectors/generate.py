@@ -35,7 +35,7 @@ from aeos import ActionLog, make_record, verify_action_record_detail, verify_con
 from aeos import merkle
 from aeos.canon import (Link, canonical_json, cid_of_bytes, cid_str, dag_cbor,
                         decode_dag_cbor, json_digest)
-from aeos.log import b64, statement_message, to_view
+from aeos.log import Checkpoint, b64, statement_message, to_view
 
 OUT = Path(__file__).with_name("action-records-v1.json")
 PASSKEY_OUT = Path(__file__).with_name("passkey-approvals-v1.json")
@@ -192,7 +192,7 @@ def log_files(path: Path):
             "checkpoints": (path / "checkpoints.jsonl").read_text()}
 
 
-def tampered_logs(log: ActionLog, work: Path):
+def tampered_logs(log: ActionLog, work: Path, first: Checkpoint, second: Checkpoint):
     base = log_files(log.path)
     recs = base["records"].splitlines(keepends=True)
     cps = base["checkpoints"].splitlines(keepends=True)
@@ -299,18 +299,46 @@ def tampered_logs(log: ActionLog, work: Path):
         "checkpoints out of order": (recs, [cps[1], cps[0]]),
         "log truncated after a checkpoint": (recs[:5], cps),
     }
+    # The same writer key signs a second history: the last record differs, so its checkpoint
+    # of the same size has a different root.
+    fork = ActionLog.create(work / "fork", log_id=LOG_ID, key_path=work / "test.key")
+    for e in log.entries()[1:-1]:
+        fork.append(log.record(e))
+    fork.append(make_record("session.end", AGENT, body={"unanswered_calls": 1},
+                            parents=[log.entries()[1].cid], ts=T0 + 9000))
+    fork.checkpoint(ts=second.ts)
+    fork_files = log_files(fork.path)
+
+    def other(cp, **change):
+        return Checkpoint.from_json(cp.to_json() | change)
+
+    # Checked against checkpoints the verifier kept from outside the trail (spec section 4.3).
+    kept_cases = {
+        "untouched log, checked against both kept checkpoints": (recs, cps, [first, second]),
+        "cut back to the older checkpoint, nothing kept": (recs[:first.size], cps[:1], []),
+        "cut back to the older checkpoint, newer checkpoint kept": (recs[:first.size], cps[:1],
+                                                                    [second]),
+        "a different history of the same size, newer checkpoint kept": (
+            fork_files["records"].splitlines(keepends=True),
+            fork_files["checkpoints"].splitlines(keepends=True), [second]),
+        "kept checkpoint altered": (recs, cps, [other(second, root=first.root.hex())]),
+        "kept checkpoint from another log": (recs, cps, [other(second, log="other-log")]),
+    }
+    cases = {n: (r, c, []) for n, (r, c) in cases.items()} | kept_cases
     out = []
-    for name, (r, c) in cases.items():
+    for name, (r, c, kept) in cases.items():
         d = work / ("t-" + name.replace(" ", "-"))
         d.mkdir()
         (d / "log.json").write_text(base["log_json"])
         (d / "records.jsonl").write_text("".join(r))
         (d / "checkpoints.jsonl").write_text("".join(c))
-        rep = ActionLog.open(d, read_only=True).verify()
-        out.append({"name": name, "records": "".join(r), "checkpoints": "".join(c),
-                    "expect": {"records": rep.records, "checkpoints": rep.checkpoints,
-                               "issuer_signed": rep.issuer_signed,
-                               "problems": rep.problems}})
+        rep = ActionLog.open(d, read_only=True).verify(kept)
+        case = {"name": name, "records": "".join(r), "checkpoints": "".join(c)}
+        if kept:
+            case["kept"] = [cp.to_json() for cp in kept]
+        out.append(case | {"expect": {"records": rep.records, "checkpoints": rep.checkpoints,
+                                      "issuer_signed": rep.issuer_signed,
+                                      "problems": rep.problems}})
     return base["log_json"], out
 
 
@@ -510,7 +538,7 @@ def generate():
         other_pub = Ed25519PrivateKey.from_private_bytes(
             hashlib.sha256(b"another public test key").digest()).public_key().public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        log_json, logs = tampered_logs(log, work)
+        log_json, logs = tampered_logs(log, work, first, second)
         return {
             "format": "aeos-action-records/test-vectors/v1",
             "about": "Shared test vectors for AE-OS action records v1 (spec/action-records-v1.md). "
